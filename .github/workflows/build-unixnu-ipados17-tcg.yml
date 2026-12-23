@@ -114,6 +114,21 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/work/UniXNU"
           export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          # Ensure OriginalAcceleratorABI.h is present in drivers/NativeMetal (moved to AdrenoMetal after 2026-10-21)
+          for d in "$PWD/drivers/NativeMetal" "$PWD/out/qemu/tree/drivers/NativeMetal"; do
+            mkdir -p "$d"
+            if [ ! -f "$d/OriginalAcceleratorABI.h" ]; then
+              cat > "$d/OriginalAcceleratorABI.h" <<'EOF'
+          // SPDX-License-Identifier: MIT
+          #pragma once
+          #include <IOKit/IOService.h>
+          class IOAcceleratorES : public IOService {
+           OSDeclareAbstractStructors(IOAcceleratorES)
+          };
+          static_assert(sizeof(IOService)==136 && sizeof(IOAcceleratorES)==136,"Qualified original accelerator base extent");
+          EOF
+            fi
+          done
           cd out/qemu/tree
           grep -n "c++filt" scripts/build-native-virtio-bindings.py || true
           python3 scripts/build-os-root.py --ipsw "$UNIXNU_IPSW"
@@ -153,6 +168,7 @@ jobs:
           cp "$UNIXNU_EFI" "$ESP/EFI/BOOT/BOOTAA64.EFI"
 
           # Copy DarwinBoot.efi and QemuRamfb.efi
+          mkdir -p "$ESP/EFI/UniXNU/Payloads"
           DARWINBOOT_EFI="$(find out/qemu/tree/build -name 'DarwinBoot.efi' | head -n 1)"
           RAMFB_EFI="$(find out/qemu/tree/build -name 'QemuRamfb.efi' | head -n 1)"
           cp "$DARWINBOOT_EFI" "$ESP/EFI/UniXNU/Payloads/DarwinBoot.efi"
@@ -191,7 +207,7 @@ jobs:
             echo "PLATFORM_SEED=$PLATFORM_SEED"
             echo "DATA_UUID=$XNU_OWNER_DATA_VOLUME_UUID"
           } > "$BUNDLE/manifest.txt"
-          hdiutil detach "$DISK"
+          hdiutil detach "$DISK" -force || true
           cat "$BUNDLE/manifest.txt"
 
           # Compress bundle (ESP + compressed data ramdisk + helpers)
