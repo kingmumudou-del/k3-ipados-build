@@ -40,7 +40,28 @@ jobs:
           cd "$RUNNER_TEMP/work"
           git clone https://github.com/UniXNU/UniXNU.git
           git -C UniXNU checkout eaf3ab447fdd2d8ca969ff3d4eb0b8b9380feb4d
-          git -C UniXNU submodule update --init --recursive
+          # Update submodules individually; if an upstream repo was force-pushed (e.g. NativeMetal),
+          # fall back to the nearest commit <= 2026-10-22 (or HEAD) and record it locally so unixnu won't re-fetch it.
+          cd UniXNU
+          git submodule init
+          while read -r sub; do
+            echo "=== Submodule: $sub ==="
+            if ! git submodule update --recursive "$sub"; then
+              echo "Pinned SHA unreachable for $sub; falling back to remote default branch <= 2026-10-22"
+              url="$(git config --file .gitmodules --get "submodule.${sub}.url")"
+              rm -rf "$sub" ".git/modules/$sub"
+              git clone "$url" "$sub"
+              fb="$(git -C "$sub" rev-list -n 1 --before="2026-10-22T23:59:59Z" HEAD || true)"
+              if [ -n "$fb" ]; then
+                git -C "$sub" checkout "$fb"
+              fi
+              git add "$sub"
+            fi
+          done < <(git config --file .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}')
+          if ! git diff --cached --quiet; then
+            git -c user.name=ci -c user.email=ci@local commit -m "Record reachable fallback submodule SHAs"
+          fi
+          cd "$RUNNER_TEMP/work"
           git clone --recurse-submodules https://github.com/xVanTuring/UniXNU-qemu.git
 
       - name: Download official iPadOS 17.7.11 IPSW from Apple CDN
