@@ -1,0 +1,157 @@
+name: Build UniXNU iPadOS 17 (QEMU AArch64 TCG for SpacemiT K3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      screen:
+        description: "ramfb screen size (WIDTHxHEIGHT, width multiple of 16)"
+        required: false
+        default: "1024x768"
+
+jobs:
+  build-unixnu-qemu-tcg:
+    runs-on: macos-15
+    timeout-minutes: 120
+
+    steps:
+      - name: Check macOS runner environment
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          df -h
+
+      - name: Install host build tools via Homebrew & Rustup
+        run: |
+          brew update
+          brew install cmake ninja unifdef llvm mtools dtc qemu openssl@3 zstd
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustup default 1.98.0
+          python3 --version
+          qemu-system-aarch64 --version
+
+      - name: Clone UniXNU and xVanTuring/UniXNU-qemu
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          cd "$RUNNER_TEMP/work"
+          git clone --recurse-submodules https://github.com/UniXNU/UniXNU.git
+          git clone --recurse-submodules https://github.com/xVanTuring/UniXNU-qemu.git
+
+      - name: Download official iPadOS 17.7.11 IPSW from Apple CDN
+        run: |
+          cd "$RUNNER_TEMP/work/UniXNU"
+          mkdir -p out/ipsw
+          IPSW_URL="https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          curl -fL --retry 5 -o out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw "$IPSW_URL"
+          ls -lh out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
+
+      - name: Stage 1 - Build qemu_defconfig (base kernel + TCG payload)
+        run: |
+          cd "$RUNNER_TEMP/work/UniXNU"
+          export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          ./unixnu defconfig qemu_defconfig -D ../UniXNU-qemu
+          ./unixnu fetch -D ../UniXNU-qemu
+          ./unixnu ipsw fetch -D ../UniXNU-qemu
+          ./unixnu build package kernel -D ../UniXNU-qemu
+          # Second kernel pass links the PMGR bridge against the first reference kernel
+          ./unixnu build kernel -D ../UniXNU-qemu
+          SEED="$(cat ../UniXNU-qemu/.cache/platform-seed)"
+          echo "PLATFORM_SEED=$SEED" >> "$GITHUB_ENV"
+          # Default UNIXNU_QEMU_ACCEL is TCG (62.5 MHz architected timer)
+          ./unixnu build payload -D ../UniXNU-qemu --unique-chip-id "$SEED"
+
+      - name: Stage 2 - Build verified OS root, SystemOS policy, Data seed, and Display ABI
+        run: |
+          cd "$RUNNER_TEMP/work/UniXNU"
+          export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          cd out/qemu/tree
+          python3 scripts/build-os-root.py --ipsw "$UNIXNU_IPSW"
+          cd ../../..
+          UUID="$(python3 -c "import json; print(json.load(open('../UniXNU-qemu/.cache/firmware/owner-data/seed.json'))['volume_uuid'])")"
+          echo "XNU_OWNER_DATA_VOLUME_UUID=$UUID" >> "$GITHUB_ENV"
+          echo "Data volume UUID: $UUID"
+
+      - name: Stage 3 - Build qemu_root_defconfig (iPadOS 17 userland + TCG 62.5MHz payload)
+        run: |
+          cd "$RUNNER_TEMP/work/UniXNU"
+          export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          ./unixnu defconfig qemu_root_defconfig -D ../UniXNU-qemu
+          ./unixnu build kernel -D ../UniXNU-qemu
+          # Build TCG payload (NO UNIXNU_QEMU_ACCEL=hvf -> 62.5 MHz timer for K3 QEMU TCG!)
+          ./unixnu build payload -D ../UniXNU-qemu \
+            --skip-setup \
+            --unique-chip-id "$PLATFORM_SEED" \
+            --trust-cache out/qemu/tree/build/original-static-system-trust/original-static-system.bundle \
+            --data-ramdisk ../UniXNU-qemu/.cache/firmware/owner-data/owner-data-1g.dbr
+
+      - name: Stage 4 - Build DarwinBoot.efi, QemuRamfb.efi and stage portable ESP bundle
+        run: |
+          cd "$RUNNER_TEMP/work/UniXNU"
+          python3 out/qemu/tree/scripts/build-darwinboot-efi.py
+          python3 out/qemu/tree/scripts/build-qemu-ramfb-efi.py
+
+          BUNDLE="$RUNNER_TEMP/unixnu-ipados17-k3-tcg"
+          ESP="$BUNDLE/esp"
+          mkdir -p "$ESP/EFI/BOOT" "$BUNDLE/scripts"
+
+          # Extract payload ESP contents
+          MTOOLS_SKIP_CHECK=1 mcopy -s -n -i out/qemu/payload/payload.img ::/EFI "$ESP"
+
+          # Copy UniXNU loader as BOOTAA64.EFI
+          UNIXNU_EFI="$(find out/qemu -name 'UniXNU.efi' | head -n 1)"
+          cp "$UNIXNU_EFI" "$ESP/EFI/BOOT/BOOTAA64.EFI"
+
+          # Copy DarwinBoot.efi and QemuRamfb.efi
+          DARWINBOOT_EFI="$(find out/qemu/tree/build -name 'DarwinBoot.efi' | head -n 1)"
+          RAMFB_EFI="$(find out/qemu/tree/build -name 'QemuRamfb.efi' | head -n 1)"
+          cp "$DARWINBOOT_EFI" "$ESP/EFI/UniXNU/Payloads/DarwinBoot.efi"
+          cp "$RAMFB_EFI" "$ESP/EFI/UniXNU/Payloads/QemuRamfb.efi"
+
+          # Ensure unixnu.toml loads QemuRamfb.efi before DarwinBoot.efi
+          python3 - "$ESP/EFI/UniXNU/unixnu.toml" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          txt = p.read_text()
+          if "QemuRamfb.efi" not in txt and "DarwinBoot.efi" in txt:
+              txt = txt.replace(
+                  'Payloads/DarwinBoot.efi',
+                  'Payloads/QemuRamfb.efi", "Payloads/DarwinBoot.efi',
+                  1
+              )
+              p.write_text(txt)
+          print("=== Final unixnu.toml ===")
+          print(p.read_text())
+          PY
+
+          # Copy helper scripts
+          cp out/qemu/tree/scripts/qemu-ps.py "$BUNDLE/scripts/" 2>/dev/null || true
+          cp out/qemu/tree/scripts/qemu-input.py "$BUNDLE/scripts/" 2>/dev/null || true
+
+          # Record exact decompressed OS raw image size & SHA-256 to verify dmg2img on K3
+          OS_DMG="$RUNNER_TEMP/work/UniXNU-qemu/.cache/firmware/target-volumes/044-76040-038.dmg"
+          hdiutil attach -nomount -readonly -noverify -noautofsck -plist "$OS_DMG" > /tmp/os_attach.plist
+          DISK="$(python3 -c 'import plistlib; d=plistlib.load(open("/tmp/os_attach.plist","rb")); print(next(e["dev-entry"] for e in d["system-entities"] if e.get("content-hint")=="GUID_partition_scheme"))')"
+          RAW_DISK="/dev/r${DISK#/dev/}"
+          {
+            echo "OS_RAW_BYTES=$(diskutil info "$DISK" | awk -F'[()]' '/Disk Size:/{print $2}' | awk '{print $1}')"
+            echo "OS_RAW_SHA256=$(shasum -a 256 "$RAW_DISK" | awk '{print $1}')"
+            echo "SYSTEMOS_SHA256=$(shasum -a 256 "$RUNNER_TEMP/work/UniXNU-qemu/.cache/firmware/target-volumes/044-76034-038.dmg" | awk '{print $1}')"
+            echo "PLATFORM_SEED=$PLATFORM_SEED"
+            echo "DATA_UUID=$XNU_OWNER_DATA_VOLUME_UUID"
+          } > "$BUNDLE/manifest.txt"
+          hdiutil detach "$DISK"
+          cat "$BUNDLE/manifest.txt"
+
+          # Compress bundle (ESP + compressed data ramdisk + helpers)
+          cd "$RUNNER_TEMP"
+          tar --zstd -cf unixnu-ipados17-k3-tcg.tar.zst unixnu-ipados17-k3-tcg
+          ls -lh unixnu-ipados17-k3-tcg.tar.zst
+
+      - name: Upload portable K3 TCG bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-ipados17-k3-tcg
+          path: ${{ runner.temp }}/unixnu-ipados17-k3-tcg.tar.zst
+          retention-days: 14
