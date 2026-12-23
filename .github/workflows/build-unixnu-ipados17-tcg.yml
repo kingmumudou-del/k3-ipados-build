@@ -25,7 +25,10 @@ jobs:
       - name: Install host build tools via Homebrew & Rustup
         run: |
           brew update
-          brew install cmake ninja unifdef llvm mtools dtc qemu openssl@3 zstd
+          brew install cmake ninja unifdef llvm lld mtools dtc qemu openssl@3 zstd
+          echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+          export PATH="/opt/homebrew/opt/lld/bin:$PATH"
+          which lld-link
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustup default 1.98.0
           python3 --version
