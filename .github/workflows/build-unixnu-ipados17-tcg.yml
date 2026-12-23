@@ -50,6 +50,18 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/work/UniXNU"
           export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          # Ensure UniXNU main's required archive-building and 4K flags are enabled in UniXNU-qemu defconfigs
+          for cfg in ../UniXNU-qemu/configs/qemu_defconfig ../UniXNU-qemu/configs/qemu_root_defconfig; do
+            grep -q '^CONFIG_XNU_BUILD_ARCHIVES=' "$cfg" || echo 'CONFIG_XNU_BUILD_ARCHIVES=y' >> "$cfg"
+            grep -q '^CONFIG_XNU_ARM64_16K_PAGES=' "$cfg" || echo 'CONFIG_XNU_ARM64_16K_PAGES=n' >> "$cfg"
+          done
+          # Disable panic_screen font dependency since UNIXNU_UEFI is not cloned
+          sed -i '' 's/^panic_screen = true/panic_screen = false/' ../UniXNU-qemu/board.toml
+          # Ensure platform-seed exists on fresh checkout
+          mkdir -p ../UniXNU-qemu/.cache
+          if [ ! -f ../UniXNU-qemu/.cache/platform-seed ]; then
+            echo "00000001" > ../UniXNU-qemu/.cache/platform-seed
+          fi
           ./unixnu defconfig qemu_defconfig -D ../UniXNU-qemu
           ./unixnu fetch -D ../UniXNU-qemu
           ./unixnu ipsw fetch -D ../UniXNU-qemu
@@ -114,10 +126,10 @@ jobs:
           from pathlib import Path
           p = Path(sys.argv[1])
           txt = p.read_text()
-          if "QemuRamfb.efi" not in txt and "DarwinBoot.efi" in txt:
+          if "QemuRamfb.efi" not in txt and '[[driver]]\npath = "Payloads/DarwinBoot.efi"' in txt:
               txt = txt.replace(
-                  'Payloads/DarwinBoot.efi',
-                  'Payloads/QemuRamfb.efi", "Payloads/DarwinBoot.efi',
+                  '[[driver]]\npath = "Payloads/DarwinBoot.efi"',
+                  '[[driver]]\npath = "Payloads/QemuRamfb.efi"\n\n[[driver]]\npath = "Payloads/DarwinBoot.efi"',
                   1
               )
               p.write_text(txt)
