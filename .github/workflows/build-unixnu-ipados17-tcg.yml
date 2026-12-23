@@ -34,11 +34,13 @@ jobs:
           python3 --version
           qemu-system-aarch64 --version
 
-      - name: Clone UniXNU and xVanTuring/UniXNU-qemu
+      - name: Clone UniXNU (pinned to 2026-10-21 commit matching UniXNU-qemu) and xVanTuring/UniXNU-qemu
         run: |
           mkdir -p "$RUNNER_TEMP/work"
           cd "$RUNNER_TEMP/work"
-          git clone --recurse-submodules https://github.com/UniXNU/UniXNU.git
+          git clone https://github.com/UniXNU/UniXNU.git
+          git -C UniXNU checkout eaf3ab447fdd2d8ca969ff3d4eb0b8b9380feb4d
+          git -C UniXNU submodule update --init --recursive
           git clone --recurse-submodules https://github.com/xVanTuring/UniXNU-qemu.git
 
       - name: Download official iPadOS 17.7.11 IPSW from Apple CDN
@@ -53,14 +55,9 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/work/UniXNU"
           export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
-          # Ensure UniXNU main's required archive-building and 4K flags are enabled in UniXNU-qemu defconfigs
-          for cfg in ../UniXNU-qemu/configs/qemu_defconfig ../UniXNU-qemu/configs/qemu_root_defconfig; do
-            grep -q '^CONFIG_XNU_BUILD_ARCHIVES=' "$cfg" || echo 'CONFIG_XNU_BUILD_ARCHIVES=y' >> "$cfg"
-            grep -q '^CONFIG_XNU_ARM64_16K_PAGES=' "$cfg" || echo 'CONFIG_XNU_ARM64_16K_PAGES=n' >> "$cfg"
-          done
           # Disable panic_screen font dependency since UNIXNU_UEFI is not cloned
           sed -i '' 's/^panic_screen = true/panic_screen = false/' ../UniXNU-qemu/board.toml
-          # Patch Clang 20+ -Wno-unnecessary-virtual-specifier flag for Xcode 16 on macos-15
+          # Patch Xcode 16 Clang warning flag & macOS xcrun c++filt underscore stripping across both repos
           python3 - <<'PY'
           from pathlib import Path
           for root in (Path("."), Path("../UniXNU-qemu")):
@@ -69,25 +66,13 @@ jobs:
                       txt = p.read_text()
                   except Exception:
                       continue
-                  if "-Wno-unnecessary-virtual-specifier" in txt:
-                      p.write_text(txt.replace("-Wno-unnecessary-virtual-specifier", "-Wno-unknown-warning-option"))
-                      print("Patched warning flag in:", p)
+                  orig = txt
+                  txt = txt.replace("-Wno-unnecessary-virtual-specifier", "-Wno-unknown-warning-option")
+                  txt = txt.replace("['xcrun', 'c++filt']", "['xcrun', 'c++filt', '-n']")
+                  if txt != orig:
+                      p.write_text(txt)
+                      print("Patched:", p)
           PY
-          # Align legacy NativeAES output dir in UniXNU-qemu/scripts/build-arm-driver.py with UniXNU main (software-aes)
-          sed -i '' "s/'NativeAES': 'native-aes'/'NativeAES': 'software-aes'/g" ../UniXNU-qemu/scripts/build-arm-driver.py
-          # Add weak link stubs for newer ArmCpu sleep/idle hooks not present in UniXNU-qemu LinkStubs.c
-          cat >> ../UniXNU-qemu/package/LinkStubs.c <<'EOF'
-
-          #include <stdbool.h>
-          STUB void (*arm64_platform_sleep_hook)(int boot_cpu) = 0;
-          STUB int (*arm64_platform_idle_enter_hook)(void *cpu_id, int no_local_timer, int (*migrate_local_timers)(void)) = 0;
-          STUB void (*arm64_platform_idle_resume_hook)(void *cpu_id) = 0;
-          STUB volatile uint32_t native_legacy_panel_off = 0;
-          STUB volatile uint32_t native_external_display_active = 0;
-          STUB volatile uint32_t sheng_system_sleeping = 0;
-          bool sheng_sched_has_active_gpu_render(void);
-          STUB bool sheng_sched_has_active_gpu_render(void) { return false; }
-          EOF
           # Ensure platform-seed exists on fresh checkout
           mkdir -p ../UniXNU-qemu/.cache
           if [ ! -f ../UniXNU-qemu/.cache/platform-seed ]; then
@@ -109,15 +94,8 @@ jobs:
           cd "$RUNNER_TEMP/work/UniXNU"
           export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
           cd out/qemu/tree
-          # Align legacy UniXNU-qemu paths with UniXNU main (xnu-prelink, build-virtio-mmio-bindings.py)
-          mkdir -p build/xnu-prelink
-          ln -sfn xnu-prelink build/native-prelink
-          ln -sfn build-virtio-mmio-bindings.py scripts/build-native-virtio-bindings.py
+          grep -n "c++filt" scripts/build-native-virtio-bindings.py || true
           python3 scripts/build-os-root.py --ipsw "$UNIXNU_IPSW"
-          # Mirror bound VirtioMmioBlock and RamBlock archives to both legacy and canonical names
-          cp build/native-virtio-block-verified-bundle/libVirtioMmioBlock.a build/native-virtio-block-verified-bundle/libNativeVirtioBlock.a
-          mkdir -p build/ram-block
-          cp build/native-ram-block/libRamBlock.a build/ram-block/libRamBlock.a
           cd ../../..
           UUID="$(python3 -c "import json; print(json.load(open('../UniXNU-qemu/.cache/firmware/owner-data/seed.json'))['volume_uuid'])")"
           echo "XNU_OWNER_DATA_VOLUME_UUID=$UUID" >> "$GITHUB_ENV"
