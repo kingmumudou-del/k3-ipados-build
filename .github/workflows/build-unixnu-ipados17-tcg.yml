@@ -72,6 +72,19 @@ jobs:
           PY
           # Align legacy NativeAES output dir in UniXNU-qemu/scripts/build-arm-driver.py with UniXNU main (software-aes)
           sed -i '' "s/'NativeAES': 'native-aes'/'NativeAES': 'software-aes'/g" ../UniXNU-qemu/scripts/build-arm-driver.py
+          # Add weak link stubs for newer ArmCpu sleep/idle hooks not present in UniXNU-qemu LinkStubs.c
+          cat >> ../UniXNU-qemu/package/LinkStubs.c <<'EOF'
+
+          #include <stdbool.h>
+          STUB void (*arm64_platform_sleep_hook)(int boot_cpu) = 0;
+          STUB int (*arm64_platform_idle_enter_hook)(void *cpu_id, int no_local_timer, int (*migrate_local_timers)(void)) = 0;
+          STUB void (*arm64_platform_idle_resume_hook)(void *cpu_id) = 0;
+          STUB volatile uint32_t native_legacy_panel_off = 0;
+          STUB volatile uint32_t native_external_display_active = 0;
+          STUB volatile uint32_t sheng_system_sleeping = 0;
+          bool sheng_sched_has_active_gpu_render(void);
+          STUB bool sheng_sched_has_active_gpu_render(void) { return false; }
+          EOF
           # Ensure platform-seed exists on fresh checkout
           mkdir -p ../UniXNU-qemu/.cache
           if [ ! -f ../UniXNU-qemu/.cache/platform-seed ]; then
