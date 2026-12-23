@@ -109,10 +109,15 @@ jobs:
           cd "$RUNNER_TEMP/work/UniXNU"
           export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
           cd out/qemu/tree
+          # Align legacy UniXNU-qemu paths with UniXNU main (xnu-prelink, build-virtio-mmio-bindings.py)
+          mkdir -p build/xnu-prelink
+          ln -sfn xnu-prelink build/native-prelink
+          ln -sfn build-virtio-mmio-bindings.py scripts/build-native-virtio-bindings.py
           python3 scripts/build-os-root.py --ipsw "$UNIXNU_IPSW"
-          # Mirror NativeRamBlock archive to UniXNU main's expected build/ram-block/libRamBlock.a path
+          # Mirror bound VirtioMmioBlock and RamBlock archives to both legacy and canonical names
+          cp build/native-virtio-block-verified-bundle/libVirtioMmioBlock.a build/native-virtio-block-verified-bundle/libNativeVirtioBlock.a
           mkdir -p build/ram-block
-          cp build/native-ram-block/libNativeRamBlock.a build/ram-block/libRamBlock.a
+          cp build/native-ram-block/libRamBlock.a build/ram-block/libRamBlock.a
           cd ../../..
           UUID="$(python3 -c "import json; print(json.load(open('../UniXNU-qemu/.cache/firmware/owner-data/seed.json'))['volume_uuid'])")"
           echo "XNU_OWNER_DATA_VOLUME_UUID=$UUID" >> "$GITHUB_ENV"
