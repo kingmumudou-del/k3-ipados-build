@@ -57,6 +57,19 @@ jobs:
           done
           # Disable panic_screen font dependency since UNIXNU_UEFI is not cloned
           sed -i '' 's/^panic_screen = true/panic_screen = false/' ../UniXNU-qemu/board.toml
+          # Patch Clang 20+ -Wno-unnecessary-virtual-specifier flag for Xcode 16 on macos-15
+          python3 - <<'PY'
+          from pathlib import Path
+          for root in (Path("."), Path("../UniXNU-qemu")):
+              for p in root.rglob("*.py"):
+                  try:
+                      txt = p.read_text()
+                  except Exception:
+                      continue
+                  if "-Wno-unnecessary-virtual-specifier" in txt:
+                      p.write_text(txt.replace("-Wno-unnecessary-virtual-specifier", "-Wno-unknown-warning-option"))
+                      print("Patched warning flag in:", p)
+          PY
           # Ensure platform-seed exists on fresh checkout
           mkdir -p ../UniXNU-qemu/.cache
           if [ ! -f ../UniXNU-qemu/.cache/platform-seed ]; then
