@@ -70,6 +70,8 @@ jobs:
                       p.write_text(txt.replace("-Wno-unnecessary-virtual-specifier", "-Wno-unknown-warning-option"))
                       print("Patched warning flag in:", p)
           PY
+          # Align legacy NativeAES output dir in UniXNU-qemu/scripts/build-arm-driver.py with UniXNU main (software-aes)
+          sed -i '' "s/'NativeAES': 'native-aes'/'NativeAES': 'software-aes'/g" ../UniXNU-qemu/scripts/build-arm-driver.py
           # Ensure platform-seed exists on fresh checkout
           mkdir -p ../UniXNU-qemu/.cache
           if [ ! -f ../UniXNU-qemu/.cache/platform-seed ]; then
@@ -92,6 +94,9 @@ jobs:
           export UNIXNU_IPSW="$PWD/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
           cd out/qemu/tree
           python3 scripts/build-os-root.py --ipsw "$UNIXNU_IPSW"
+          # Mirror NativeRamBlock archive to UniXNU main's expected build/ram-block/libRamBlock.a path
+          mkdir -p build/ram-block
+          cp build/native-ram-block/libNativeRamBlock.a build/ram-block/libRamBlock.a
           cd ../../..
           UUID="$(python3 -c "import json; print(json.load(open('../UniXNU-qemu/.cache/firmware/owner-data/seed.json'))['volume_uuid'])")"
           echo "XNU_OWNER_DATA_VOLUME_UUID=$UUID" >> "$GITHUB_ENV"
